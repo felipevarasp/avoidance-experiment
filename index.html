@@ -1,0 +1,588 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Demo — Experimento 1 (Evitación habitual)</title>
+<style>
+  :root { --bg:#a6a6a6; --panel:#2b2f36; --ink:#f4f4f4; --accent:#ffd54a; }
+  html,body { margin:0; height:100%; background:var(--bg); overflow:hidden;
+    font-family: -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif; }
+  #stage { display:block; position:fixed; inset:0; width:100vw; height:100vh; background:var(--bg); }
+  #overlay { position:fixed; inset:0; display:flex; align-items:center; justify-content:center;
+    background:rgba(20,22,26,.86); color:var(--ink); z-index:10; }
+  #overlay.hidden { display:none; }
+  .card { max-width:760px; width:min(90vw,760px); background:var(--panel);
+    border-radius:16px; padding:34px 40px; box-shadow:0 18px 60px rgba(0,0,0,.5); }
+  .card h1 { font-size:1.35rem; margin:0 0 6px; }
+  .card h2 { font-size:1.05rem; margin:0 0 14px; color:var(--accent); font-weight:600; }
+  .card p { line-height:1.55; font-size:1rem; margin:.5em 0; color:#e4e6ea; }
+  .card .small { font-size:.86rem; color:#aeb4bd; }
+  .btnrow { margin-top:22px; display:flex; gap:12px; flex-wrap:wrap; }
+  button { font:inherit; font-size:1rem; padding:12px 20px; border:0; border-radius:10px;
+    background:var(--accent); color:#20242b; font-weight:650; cursor:pointer; }
+  button.sec { background:#3d434c; color:#e9ecf1; }
+  button:hover { filter:brightness(1.06); }
+  .groups { display:flex; gap:14px; flex-wrap:wrap; margin-top:10px; }
+  .groups button { flex:1 1 180px; text-align:left; padding:16px 18px; background:#343a43; color:#eef1f5; }
+  .groups button b { color:var(--accent); display:block; margin-bottom:4px; font-size:1.05rem; }
+  .groups button span { font-weight:400; font-size:.85rem; color:#bfc5cf; line-height:1.4; display:block; }
+  .warn { border-left:4px solid var(--accent); padding:10px 14px; background:#3a2f14; border-radius:8px; }
+  input[type=range] { width:100%; margin:26px 0 6px; }
+  .vasrow { display:flex; justify-content:space-between; font-size:.85rem; color:#c3c8d0; }
+  .vasval { text-align:center; font-size:1.6rem; color:var(--accent); font-weight:700; margin-top:8px; }
+  #hud { position:fixed; top:0; left:0; right:0; height:34px; z-index:5;
+    display:flex; align-items:center; justify-content:space-between; padding:0 14px;
+    color:#333; font-size:.82rem; pointer-events:none; }
+  #hud.hidden { display:none; }
+  #hud .r { pointer-events:auto; }
+  #hud button { padding:5px 12px; font-size:.8rem; background:#5a6272; color:#fff; border-radius:7px; }
+  .kbd { background:#4a515c; border-radius:5px; padding:1px 7px; font-family:ui-monospace,Menlo,monospace; }
+</style>
+</head>
+<body>
+<canvas id="stage"></canvas>
+<div id="hud" class="hidden">
+  <div class="l" id="hudLabel"></div>
+  <div class="r"><span id="hudTime"></span> &nbsp; <button id="skipBtn">Saltar fase ▸</button></div>
+</div>
+<div id="overlay"><div class="card" id="card"></div></div>
+
+<script>
+"use strict";
+/* =========================================================================
+   Demo navegable del Experimento 1 — "Determinantes de la respuesta de
+   evitación habitual en un procedimiento de operante libre en humanos".
+   Conversión a JavaScript de experimento1_evitacion_habitual_v2.py (v2.4).
+   Fidelidad de la mecánica (regla de 1 s de Cobos et al., 2022; onset VI del
+   tono; respuesta efectiva; FB inmediato; correlación negativa FB–tono; tres
+   devaluaciones; VAS), acotando CADA FASE a 2,5 minutos.  Felipe Varas, 2026.
+   ========================================================================= */
+
+// ---- Parámetros de query -------------------------------------------------
+const QP = new URLSearchParams(location.search);
+const AUTO = QP.get('test') === 'auto';          // piloto automático (verificación)
+const AUTO_GROUP = QP.get('group') || 'CC';
+
+// ---- Constantes de tiempo (modo demo) -----------------------------------
+let PHASE_SEC   = 150;     // 2,5 min por fase
+let EC_DURATION = 12.0;    // ventana de US de Cobos et al.
+let ITI_MIN = 3.0, ITI_MAX = 5.0;       // ITI corto (demo). Real: 8–12 s.
+let ITI_CC_MIN = 8.0, ITI_CC_MAX = 12.0;
+let TONE_VI_MIN = 6.0, TONE_VI_MAX = 9.0;
+let PROT = 1.0;            // ventana de protección (regla de Cobos)
+let TONE_DUR = 2.0, FB_DUR = 5.0, FB_CC_DUR = 3.0;
+let FC_CS_DUR = 8.0;           // duración del EC en el condicionamiento (US coterminante)
+const FC_TRIALS_PER_EC = 2;    // ensayos por EC en la fase de condicionamiento
+let ISI_CC_MIN = 0.05, ISI_CC_MAX = 0.45;
+const TONE_FREQ_TRAIN = 3000, TONE_FREQ_CC = 2000;
+const TONE_GAIN = 0.18;    // volumen fijo moderado
+let AUTO_PRESS_INT = 0.8;  // intervalo del participante artificial
+
+if (AUTO) {  // valores comprimidos para verificación headless
+  PHASE_SEC = 18; EC_DURATION = 8.0; ITI_MIN = 1.2; ITI_MAX = 2.2;
+  ITI_CC_MIN = 2.0; ITI_CC_MAX = 3.0; TONE_VI_MIN = 3.0; TONE_VI_MAX = 5.0;
+  FB_DUR = 2.0; FB_CC_DUR = 1.5; TONE_DUR = 1.0; AUTO_PRESS_INT = 0.6; FC_CS_DUR = 4.0;
+}
+
+// ---- Contrabalanceo fijo (CB1) para la demo ------------------------------
+// (En el experimento real se cruzan color × tecla × forma en 8 condiciones.)
+const MAP = {
+  ec1Color:'#4169e1', ec2Color:'#ffd700',   // royalblue / gold
+  R1:'s', R2:'l',                            // tecla designada: EC1→S, EC2→L
+  fb1:{shape:'circle', color:'#9370db'},     // círculo púrpura
+  fb2:{shape:'triangle', color:'#ff8c00'},   // triángulo naranja
+  cb:1
+};
+
+// ---- Estado / datos ------------------------------------------------------
+const DATA = { group:null, cb:MAP.cb, trials:[], cc:[], vas:[], meta:{ inicio:new Date().toISOString(), modo_demo:true, auto:AUTO } };
+let skipFlag = false;
+let overlayActive = true;
+const pressQueue = [];
+const toneCache = {};
+let actx = null;
+
+// ---- Utilidades ----------------------------------------------------------
+const nowS = () => performance.now() / 1000;
+// rAF con respaldo por temporizador: si la pestaña pierde el foco (o corre en
+// un navegador headless) rAF se pausa; el setTimeout garantiza que el bucle
+// siga avanzando. En una pestaña visible, rAF gana la carrera (~16 ms).
+const nextFrame = () => new Promise(r => {
+  let done = false; const fin = () => { if (!done) { done = true; r(); } };
+  requestAnimationFrame(fin); setTimeout(fin, 50);
+});
+const wait = ms => new Promise(r => setTimeout(r, ms));
+const rand = (a, b) => a + Math.random() * (b - a);
+const expo = mean => -mean * Math.log(1 - Math.random());
+const median = a => { if (!a.length) return ''; const s=[...a].sort((x,y)=>x-y); return +(s[Math.floor(s.length/2)]).toFixed(4); };
+const fmt = a => a.map(x => x.toFixed(4)).join(';');
+
+// Secuencia balanceada de EC (pares barajados 1,2)
+function makeBalancer(){ let buf=[]; return () => { if(!buf.length){ buf=Math.random()<.5?[1,2]:[2,1]; } return buf.shift(); }; }
+
+// ---- Canvas --------------------------------------------------------------
+const cv = document.getElementById('stage');
+const ctx = cv.getContext('2d');
+let W=0, H=0, U=0, CX=0, CY=0;
+function resize(){ W=cv.width=Math.floor(innerWidth*devicePixelRatio); H=cv.height=Math.floor(innerHeight*devicePixelRatio);
+  cv.style.width=innerWidth+'px'; cv.style.height=innerHeight+'px'; U=H; CX=W/2; CY=H/2; }
+addEventListener('resize', resize); resize();
+// height-units → pixeles  (x derecha +, y arriba +), como en PsychoPy units='height'
+const PX = xh => CX + xh*U;
+const PY = yh => CY - yh*U;
+
+function clearBg(){ ctx.fillStyle='#a6a6a6'; ctx.fillRect(0,0,W,H); }
+function drawSquare(color, xh, yh, sizeH){ const s=sizeH*U; ctx.fillStyle=color; ctx.fillRect(PX(xh)-s/2, PY(yh)-s/2, s, s); }
+function drawCircle(color, xh, yh, rH){ ctx.fillStyle=color; ctx.beginPath(); ctx.arc(PX(xh),PY(yh),rH*U,0,7); ctx.fill(); }
+function drawTriangle(color, xh, yh, rH){ const r=rH*U; ctx.fillStyle=color; ctx.beginPath();
+  ctx.moveTo(PX(xh), PY(yh)-r); ctx.lineTo(PX(xh)-r, PY(yh)+r*0.85); ctx.lineTo(PX(xh)+r, PY(yh)+r*0.85); ctx.closePath(); ctx.fill(); }
+function drawFixation(){ ctx.fillStyle='#fff'; ctx.font=`${0.05*U}px sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle'; ctx.fillText('+', PX(0), PY(0.10)); }
+
+function roundRect(x,y,w,h,r){ ctx.beginPath(); ctx.moveTo(x+r,y); ctx.arcTo(x+w,y,x+w,y+h,r);
+  ctx.arcTo(x+w,y+h,x,y+h,r); ctx.arcTo(x,y+h,x,y,r); ctx.arcTo(x,y,x+w,y,r); ctx.closePath(); }
+function drawKeycap(letter, xh, yh){
+  const w=0.11*U, h=0.11*U, r=0.022*U, x=PX(xh)-w/2, y=PY(yh)-h/2;
+  ctx.fillStyle='#f5f5f5'; ctx.strokeStyle='#888'; ctx.lineWidth=Math.max(2,0.004*U);
+  roundRect(x,y,w,h,r); ctx.fill(); ctx.stroke();
+  ctx.fillStyle='#111'; ctx.font=`bold ${0.055*U}px sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText(letter, PX(xh), PY(yh)+0.004*U);
+}
+function drawKeys(){ drawKeycap('S', -0.40, 0.10); drawKeycap('L', 0.40, 0.10); }
+function drawEC(ecType){ drawSquare(ecType===1?MAP.ec1Color:MAP.ec2Color, 0, 0.10, 0.18); }
+function drawFB(ecType, practica){
+  if(practica){ drawSquare('#d3d3d3', 0, -0.22, 0.14); return; }
+  const spec = ecType===1 ? MAP.fb1 : MAP.fb2;
+  if(spec.shape==='circle') drawCircle(spec.color, 0, -0.22, 0.085);
+  else drawTriangle(spec.color, 0, -0.22, 0.09);
+}
+function drawFB1(){ if(MAP.fb1.shape==='circle') drawCircle(MAP.fb1.color,0,-0.22,0.085); else drawTriangle(MAP.fb1.color,0,-0.22,0.09); }
+function drawToneIndicator(){ // señal visual opcional (no usada con audio, reservada)
+  ctx.fillStyle='#c0392b'; ctx.font=`${0.03*U}px sans-serif`; ctx.textAlign='center'; ctx.textBaseline='middle';
+  ctx.fillText('♪ tono', PX(0), PY(-0.40)); }
+
+// ---- Audio ---------------------------------------------------------------
+function ensureAudio(){ try { if(!actx) actx=new (window.AudioContext||window.webkitAudioContext)();
+  if(actx.state==='suspended') actx.resume(); } catch(e){ actx=null; } }
+function makeToneBuffer(freq){
+  const sr=actx.sampleRate, n=Math.round(sr*TONE_DUR), ramp=Math.round(sr*0.01);
+  const buf=actx.createBuffer(2,n,sr);
+  for(let ch=0; ch<2; ch++){ const d=buf.getChannelData(ch);
+    for(let i=0;i<n;i++){ let x=Math.sin(2*Math.PI*freq*i/sr);
+      if(i<ramp){ const r=Math.sin(Math.PI/2*i/ramp); x*=r*r; }
+      else if(i>=n-ramp){ const r=Math.sin(Math.PI/2*(n-1-i)/ramp); x*=r*r; }
+      d[i]=x; } }
+  return buf;
+}
+function playTone(freq){ ensureAudio(); if(!actx) return;
+  try { const b = toneCache[freq] || (toneCache[freq]=makeToneBuffer(freq));
+    const src=actx.createBufferSource(); src.buffer=b;
+    const g=actx.createGain(); g.gain.value=TONE_GAIN;
+    src.connect(g); g.connect(actx.destination); src.start(); } catch(e){}
+}
+
+// ---- Teclado -------------------------------------------------------------
+addEventListener('keydown', e => {
+  if(overlayActive) return;
+  const k=e.key.toLowerCase();
+  if(k==='s'||k==='l'){ pressQueue.push({key:k, t:nowS()}); }
+});
+
+// ---- Overlay (instrucciones / VAS / menús) -------------------------------
+const overlay=document.getElementById('overlay'), card=document.getElementById('card');
+function showOverlay(html){ card.innerHTML=html; overlay.classList.remove('hidden'); overlayActive=true; }
+function hideOverlay(){ overlay.classList.add('hidden'); overlayActive=false; }
+
+function instructions(title, sub, body){
+  return new Promise(res => {
+    showOverlay(`<h1>${title}</h1>${sub?`<h2>${sub}</h2>`:''}${body}
+      <div class="btnrow"><button id="go">Continuar &nbsp;(Espacio)</button></div>`);
+    const go=()=>{ document.removeEventListener('keydown', onk); hideOverlay(); res(); };
+    const onk=e=>{ if(e.key===' '||e.key==='Enter'){ e.preventDefault(); go(); } };
+    document.getElementById('go').onclick=go;
+    document.addEventListener('keydown', onk);
+    if(AUTO) setTimeout(go, 120);
+  });
+}
+
+function vas(question, anchorL, anchorR, phase, etiqueta){
+  return new Promise(res => {
+    showOverlay(`<h1>Escala</h1><p>${question}</p>
+      <input type="range" id="vas" min="0" max="100" value="50" step="0.5">
+      <div class="vasrow"><span>${anchorL}</span><span>${anchorR}</span></div>
+      <div class="vasval" id="vv">50</div>
+      <div class="btnrow"><button id="ok">Confirmar &nbsp;(Espacio)</button></div>`);
+    const r=document.getElementById('vas'), vv=document.getElementById('vv');
+    const t0=nowS();
+    r.oninput=()=>vv.textContent=(+r.value).toFixed(1);
+    const done=()=>{ document.removeEventListener('keydown', onk);
+      DATA.vas.push({fase:phase, etiqueta, valor:+r.value, rt:+(nowS()-t0).toFixed(3), t:new Date().toISOString()});
+      hideOverlay(); res(+r.value); };
+    const onk=e=>{ if(e.key===' '||e.key==='Enter'){ e.preventDefault(); done(); } };
+    document.getElementById('ok').onclick=done;
+    document.addEventListener('keydown', onk);
+    if(AUTO) setTimeout(done, 120);
+  });
+}
+async function expectancyVAS(phase){
+  const order = Math.random()<.5 ? ['S','L'] : ['L','S'];
+  for(const key of order){
+    await vas(`¿Qué tan seguro/a estás de que presionar la tecla <span class="kbd">${key}</span> evita el tono aversivo?`,
+      '0 · seguro que NO', 'seguro que SÍ · 100', phase, 'expectativa_tecla_'+key);
+  }
+}
+function valenciaVAS(phase){
+  return vas('¿Qué tan agradable o desagradable te parece ahora la figura que apareció durante la tarea?',
+    '0 · muy desagradable', 'muy agradable · 100', phase, 'valencia_FB1');
+}
+
+// ---- HUD -----------------------------------------------------------------
+const hud=document.getElementById('hud'), hudLabel=document.getElementById('hudLabel'), hudTime=document.getElementById('hudTime');
+document.getElementById('skipBtn').onclick=()=>{ skipFlag=true; };
+function showHUD(label){ hudLabel.textContent=label; hud.classList.remove('hidden'); }
+function hideHUD(){ hud.classList.add('hidden'); }
+function updateHUD(remain){ const m=Math.floor(remain/60), s=Math.floor(remain%60);
+  hudTime.textContent=`${m}:${String(s).padStart(2,'0')} · saltar con → o el botón`; }
+
+addEventListener('keydown', e=>{ if(!overlayActive && e.key==='ArrowRight') skipFlag=true; });
+
+// ---- Degradación de contingencia (programa de tiempo aleatorio) ----------
+function makeDC(meanS){ return { mean:Math.max(5,meanS), next:expo(Math.max(5,meanS)), activeUntil:-1, deliveries:[], buffer:[] }; }
+function dcUpdate(dc, phaseT, fbContingenteActivo){
+  if(phaseT>=dc.next && !fbContingenteActivo){
+    dc.activeUntil=phaseT+FB_DUR; dc.deliveries.push(+phaseT.toFixed(3)); dc.buffer.push(+phaseT.toFixed(3));
+    dc.next=phaseT+expo(dc.mean);
+  }
+  return phaseT<dc.activeUntil;
+}
+function estimarMediaRT(){
+  const tr=DATA.trials.filter(r=>r.fase==='entrenamiento');
+  if(!tr.length) return 20;
+  const nfb=tr.filter(r=>r.fb_presentado).length;
+  const dur=tr.reduce((a,r)=>a+r.iti_dur+r.duracion_ensayo,0);
+  if(nfb<=0||dur<=0) return 30;
+  return Math.min(120, Math.max(10, dur/nfb));
+}
+
+// =========================================================================
+//  UN ENSAYO
+// =========================================================================
+async function runTrial(o){
+  // o: {ecType, fase, trialNum, tone, fb, practica, inescapable, toneFreq, keys, dc, phaseStart}
+  const desig = o.ecType===1 ? MAP.R1 : MAP.R2;
+
+  // ---- ITI ----
+  const itiDur = rand(ITI_MIN, ITI_MAX);
+  let itiPresses=0;
+  { const c=nowS(); pressQueue.length=0;
+    while(nowS()-c < itiDur && !skipFlag){
+      const phaseT = nowS()-o.phaseStart;
+      clearBg(); drawFixation();
+      const dcActive = o.dc ? dcUpdate(o.dc, phaseT, false) : false;
+      if(dcActive) drawFB1();
+      while(pressQueue.length){ pressQueue.shift(); itiPresses++; }
+      hudTick(o);
+      await nextFrame();
+    }
+  }
+
+  // ---- Ventana del EC ----
+  const ecStart=nowS();
+  const toneOnset = o.tone ? rand(TONE_VI_MIN, TONE_VI_MAX) : null;
+  let tonePlayed=false, toneOnsetReal=null, toneOff=-1;
+  let fbOn=false, fbOff=-1, fbLat=null, tCob=null, firstCorrect=null, firstPress=null;
+  const tCorrect=[], tIncorrect=[]; let nPostTone=0;
+  let autoNext = AUTO ? 0.05 : Infinity;
+  pressQueue.length=0;
+
+  while(true){
+    const t = nowS()-ecStart;
+    const phaseT = nowS()-o.phaseStart;
+    const ecVisible = t < EC_DURATION;
+    const fbActive = fbOn && t < fbOff;
+
+    // participante artificial
+    if(AUTO && o.keys!==false && t>=autoNext && t<EC_DURATION){
+      pressQueue.push({key:desig, t:nowS()}); autoNext=t+AUTO_PRESS_INT;
+    }
+    // procesar teclas
+    while(pressQueue.length){
+      const p=pressQueue.shift(); const ts=p.t-ecStart;
+      if(firstPress===null) firstPress=ts;
+      if(p.key===desig){
+        tCorrect.push(ts); if(firstCorrect===null) firstCorrect=ts;
+        if(toneOnset===null){                       // práctica: FB con 1ra correcta
+          if(o.fb && tCorrect.length===1){ fbOn=true; fbOff=ts+FB_DUR; fbLat=ts; }
+        } else if(!tonePlayed && tCob===null && ts<=toneOnset && toneOnset<=ts+PROT){
+          tCob=ts;                                   // RESPUESTA EFECTIVA
+          if(o.fb && !o.inescapable){ fbOn=true; fbOff=ts+FB_DUR; fbLat=ts; }
+        }
+      } else { tIncorrect.push(ts); }
+      if(tonePlayed) nPostTone++;
+    }
+    // tono en el momento VI programado
+    if(o.tone && !tonePlayed && toneOnset!==null && t>=toneOnset){
+      if(o.inescapable || tCob===null){ tonePlayed=true; toneOnsetReal=t; playTone(o.toneFreq||TONE_FREQ_TRAIN); toneOff=t+TONE_DUR; }
+      else { tonePlayed=true; }
+    }
+    // DC no contingente
+    const dcActive = o.dc ? dcUpdate(o.dc, phaseT, fbActive) : false;
+
+    // dibujo
+    clearBg();
+    if(ecVisible){ drawEC(o.ecType); if(o.keys!==false) drawKeys(); }
+    if(fbActive) drawFB(o.ecType, o.practica);
+    if(dcActive && !fbActive) drawFB1();
+    hudTick(o);
+
+    if(t>=EC_DURATION && !fbActive && t>=toneOff) break;
+    if(skipFlag) break;
+    await nextFrame();
+  }
+
+  const duracion = nowS()-ecStart;
+  const respondio = toneOnset===null ? (firstCorrect!==null) : (tCob!==null);
+  const evitacion = respondio && !o.inescapable;
+  const iris = tCorrect.slice(1).map((v,i)=>v-tCorrect[i]);
+  let gap='';
+  if(toneOnset!==null){ const marks=[0, ...tCorrect.filter(x=>x<=toneOnset), toneOnset];
+    gap=+Math.max(...marks.slice(1).map((v,i)=>v-marks[i])).toFixed(4); }
+
+  const rec = {
+    participante:'DEMO', grupo:DATA.group, fase:o.fase, ensayo:o.trialNum,
+    ec_tipo:'EC'+o.ecType, ec_color:o.ecType===1?MAP.ec1Color:MAP.ec2Color, tecla_designada:desig,
+    fb_forma:o.practica?'practica_gris':(o.ecType===1?'fb1':'fb2'),
+    inescapable:!!o.inescapable, tono_programado:!!o.tone,
+    tono_onset_prog: toneOnset!==null?+toneOnset.toFixed(4):'',
+    tono_onset_real: toneOnsetReal!==null?+toneOnsetReal.toFixed(4):'',
+    tono_recibido: toneOnsetReal!==null,
+    respondio_a_tiempo:respondio, evitacion_exitosa:evitacion, fb_presentado:fbOn,
+    fb_latencia: fbLat!==null?+fbLat.toFixed(4):'', t_cobertura: tCob!==null?+tCob.toFixed(4):'',
+    iri_mediana: median(iris), gap_max_pre_onset: gap,
+    n_correctas:tCorrect.length, n_incorrectas:tIncorrect.length, n_post_tono:nPostTone, n_iti:itiPresses,
+    tiempos_correctas:fmt(tCorrect), iti_dur:+itiDur.toFixed(4), duracion_ensayo:+duracion.toFixed(4)
+  };
+  DATA.trials.push(rec);
+  try { window.__HB__ = { fase:o.fase, n:o.trialNum, trials:DATA.trials.length }; } catch(e){}
+  return rec;
+}
+addEventListener('unhandledrejection', e => { try { window.__REJ__ = String(e.reason && e.reason.stack || e.reason); } catch(_){} });
+
+function hudTick(o){ if(o.phaseStart!=null && o.dur!=null) updateHUD(Math.max(0, o.dur-(nowS()-o.phaseStart))); }
+
+// =========================================================================
+//  FASE DE TAREA (bucle de ensayos por tiempo)
+// =========================================================================
+async function taskPhase(opts){
+  showHUD(opts.label); skipFlag=false; overlayActive=false;
+  const phaseStart=nowS(); const bal=makeBalancer(); let n=0;
+  const dc = opts.dcMode ? makeDC(estimarMediaRT()/1.0) : null;
+  if(dc){ DATA.meta.dc_media_rt_s=+dc.mean.toFixed(2); }
+  while(!skipFlag && (nowS()-phaseStart) < opts.dur){
+    n++;
+    await runTrial({ ecType:bal(), fase:opts.fase, trialNum:n, tone:opts.tone, fb:opts.fb,
+      practica:opts.practica, inescapable:false, toneFreq:TONE_FREQ_TRAIN, keys:true,
+      dc, phaseStart, dur:opts.dur });
+  }
+  if(dc){ const dcTr=DATA.trials.filter(r=>r.fase===opts.fase);
+    DATA.meta.dc_fb_contingentes=dcTr.filter(r=>r.fb_presentado).length;
+    DATA.meta.dc_fb_no_contingentes=dc.deliveries.length; }
+  hideHUD();
+}
+
+// Condicionamiento del miedo (Pavloviano, sin respuesta): EC1 y EC2 emparejados
+// con el tono aversivo de la tarea (3000 Hz). Condicionamiento demorado con US
+// coterminante: el tono ocupa los últimos TONE_DUR s del EC. FC_TRIALS_PER_EC
+// ensayos por cada EC, en orden barajado. No se muestran las teclas (fase pasiva).
+async function fcTrial(ecType, n, total){
+  // ITI
+  const itiDur = rand(ITI_MIN, ITI_MAX);
+  { const c=nowS(); while(nowS()-c < itiDur && !skipFlag){ clearBg(); drawFixation();
+      hudTime.textContent = `ensayo ${n}/${total} · saltar con →`; await nextFrame(); } }
+  // EC + US coterminante
+  const start=nowS(); const toneAt=Math.max(0, FC_CS_DUR - TONE_DUR); let toneDone=false, toneReal=null;
+  while(!skipFlag){
+    const t=nowS()-start;
+    if(!toneDone && t>=toneAt){ toneDone=true; toneReal=t; playTone(TONE_FREQ_TRAIN); }
+    clearBg(); if(t < FC_CS_DUR) drawEC(ecType);
+    hudTime.textContent = `ensayo ${n}/${total} · saltar con →`;
+    if(t >= FC_CS_DUR) break;
+    await nextFrame();
+  }
+  DATA.trials.push({ participante:'DEMO', grupo:DATA.group, fase:'condicionamiento', ensayo:n,
+    ec_tipo:'EC'+ecType, ec_color: ecType===1?MAP.ec1Color:MAP.ec2Color, tecla_designada:'',
+    fb_forma:'', inescapable:false, tono_programado:true, tono_onset_prog:+toneAt.toFixed(4),
+    tono_onset_real: toneReal!==null?+toneReal.toFixed(4):'', tono_recibido:true,
+    respondio_a_tiempo:'', evitacion_exitosa:'', fb_presentado:false, fb_latencia:'', t_cobertura:'',
+    iri_mediana:'', gap_max_pre_onset:'', n_correctas:0, n_incorrectas:0, n_post_tono:0, n_iti:0,
+    tiempos_correctas:'', iti_dur:+itiDur.toFixed(4), duracion_ensayo:+(nowS()-start).toFixed(4) });
+  try { window.__HB__ = { fase:'condicionamiento', n, trials:DATA.trials.length }; } catch(e){}
+}
+async function fcPhase(){
+  showHUD('Condicionamiento del miedo'); skipFlag=false; overlayActive=false;
+  const seq=[]; for(let k=0;k<FC_TRIALS_PER_EC;k++){ seq.push(1,2); }
+  for(let i=seq.length-1;i>0;i--){ const j=Math.floor(Math.random()*(i+1)); [seq[i],seq[j]]=[seq[j],seq[i]]; }
+  for(let i=0;i<seq.length && !skipFlag;i++){ await fcTrial(seq[i], i+1, seq.length); }
+  hideHUD();
+}
+
+// Contracondicionamiento (visualización pasiva, sin respuesta)
+async function ccPhase(dur){
+  showHUD('Devaluación (CC)'); skipFlag=false; overlayActive=false;
+  const start=nowS(); let n=0;
+  while(!skipFlag && (nowS()-start)<dur){
+    n++;
+    const itiDur=rand(ITI_CC_MIN,ITI_CC_MAX);
+    { const c=nowS(); while(nowS()-c<itiDur && !skipFlag){ clearBg(); drawFixation(); updateHUD(Math.max(0,dur-(nowS()-start))); await nextFrame(); } }
+    // FB1
+    { const c=nowS(); while(nowS()-c<FB_CC_DUR && !skipFlag){ clearBg(); drawFB1(); updateHUD(Math.max(0,dur-(nowS()-start))); await nextFrame(); } }
+    // pantalla limpia + ISI corto
+    const isi=rand(ISI_CC_MIN,ISI_CC_MAX);
+    { const c=nowS(); while(nowS()-c<isi && !skipFlag){ clearBg(); await nextFrame(); } }
+    // tono de CC
+    playTone(TONE_FREQ_CC);
+    { const c=nowS(); while(nowS()-c<TONE_DUR && !skipFlag){ clearBg(); await nextFrame(); } }
+    DATA.cc.push({ensayo:n, iti:+itiDur.toFixed(3), fb_dur:FB_CC_DUR, isi:+isi.toFixed(3), tono_dur:TONE_DUR});
+  }
+  hideHUD();
+}
+
+// Pausa del grupo Control
+async function controlPause(dur){
+  showHUD('Pausa (Control)'); skipFlag=false; overlayActive=false;
+  const start=nowS();
+  while(!skipFlag && (nowS()-start)<dur){
+    const remain=dur-(nowS()-start);
+    clearBg();
+    ctx.fillStyle='#ffffff'; ctx.textAlign='center'; ctx.textBaseline='middle';
+    ctx.font=`${0.045*U}px sans-serif`; ctx.fillText('Pausa breve.', PX(0), PY(0.06));
+    ctx.font=`${0.09*U}px sans-serif`; const m=Math.floor(remain/60), s=Math.floor(remain%60);
+    ctx.fillStyle='#ffd54a'; ctx.fillText(`${m}:${String(s).padStart(2,'0')}`, PX(0), PY(-0.06));
+    updateHUD(remain);
+    await nextFrame();
+  }
+  hideHUD();
+}
+
+// =========================================================================
+//  FLUJO PRINCIPAL
+// =========================================================================
+function groupSelect(){
+  return new Promise(res => {
+    showOverlay(`
+      <h1>Demo — Experimento 1</h1>
+      <h2>Evitación habitual · procedimiento de operante libre</h2>
+      <p>Esta es una <b>versión de demostración</b> para ejecutar en el navegador. Cada fase
+      dura <b>2,5 minutos</b>. Reproduce la mecánica real (regla de 1 s de Cobos et al., 2022),
+      pero <b>no</b> es una recogida de datos válida.</p>
+      <div class="warn small">🎧 Usa audífonos. El tono aversivo suena a un <b>volumen fijo moderado</b>
+      (no calibrado en dB SPL). Ajusta el volumen de tu sistema a un nivel cómodo antes de empezar.</div>
+      <p style="margin-top:16px">Elige el grupo a demostrar:</p>
+      <div class="groups">
+        <button data-g="CC"><b>CC</b><span>Contracondicionamiento: la clave FB1 se empareja con un tono nuevo.</span></button>
+        <button data-g="DC"><b>DC</b><span>Degradación de contingencia: FB1 no contingente en programa de tiempo aleatorio.</span></button>
+        <button data-g="Control"><b>Control</b><span>Sin manipulación entre entrenamiento y prueba (solo pausa).</span></button>
+      </div>`);
+    card.querySelectorAll('button[data-g]').forEach(b=>b.onclick=()=>{ ensureAudio(); DATA.group=b.dataset.g; hideOverlay(); res(); });
+    if(AUTO){ DATA.group=AUTO_GROUP; hideOverlay(); res(); }
+  });
+}
+
+async function run(){
+  await groupSelect();
+  DATA.meta.grupo=DATA.group;
+
+  // Condicionamiento del miedo (Pavloviano, 4 ensayos)
+  await instructions('Condicionamiento', 'Fase breve · 4 ensayos',
+    `<p>Verás dos figuras de colores. Mientras una figura está en pantalla, escucharás
+     un <b>tono molesto</b>. En esta fase <b>no tienes que hacer nada</b>: solo observa y escucha.</p>
+     <p class="small">Se emparejan ambas figuras (EC1 y EC2) con el tono aversivo.</p>`);
+  await fcPhase();
+
+  // Entrenamiento
+  await instructions('Entrenamiento', '≈ 2,5 min',
+    `<p>Cada cierto tiempo escucharás un <b>tono molesto</b>. Presionar la tecla adecuada
+     bloquea el tono, <b>pero el efecto de cada pulsación dura solo 1 segundo</b>. Para seguir
+     protegido/a debes volver a presionar antes de que pase ese segundo.</p>
+     <p>Si presionas al menos <b>una vez por segundo</b>, evitas el tono con seguridad. Tu tarea
+     es descubrir cómo funcionan las teclas.</p>`);
+  await taskPhase({label:'Entrenamiento', fase:'entrenamiento', dur:PHASE_SEC, tone:true, fb:true});
+  await expectancyVAS('post_entrenamiento');
+
+  // Devaluación según grupo
+  if(DATA.group==='CC'){
+    await instructions('Siguiente fase', '≈ 2,5 min',
+      `<p>Ahora verás algunas imágenes. En esta fase <b>no presiones ninguna tecla</b>; solo
+       presta atención a lo que aparece.</p>`);
+    await ccPhase(PHASE_SEC);
+    await valenciaVAS('verificacion_CC'); await expectancyVAS('post_devaluacion_CC');
+  } else if(DATA.group==='DC'){
+    await instructions('Siguiente fase', '≈ 2,5 min', `<p>Continúa con la tarea habitual.</p>`);
+    await taskPhase({label:'Degradación (DC)', fase:'DC', dur:PHASE_SEC, tone:true, fb:true, dcMode:true});
+    await valenciaVAS('verificacion_DC'); await expectancyVAS('post_devaluacion_DC');
+  } else {
+    await instructions('Pausa', '≈ 2,5 min', `<p>Tomaremos una breve pausa antes de continuar.</p>`);
+    await controlPause(PHASE_SEC);
+    await valenciaVAS('verificacion_Control'); await expectancyVAS('post_devaluacion_Control');
+  }
+
+  // Prueba 1: extinción
+  await instructions('Siguiente fase', '≈ 2,5 min',
+    `<p>Continúa con la tarea. (En esta fase no habrá tono ni figura de retroalimentación,
+     pero eso no lo sabe el participante.)</p>`);
+  await taskPhase({label:'Prueba 1 · extinción', fase:'extincion', dur:PHASE_SEC, tone:false, fb:false});
+  await expectancyVAS('post_extincion');
+
+  // Prueba 2: restablecido
+  await instructions('Última fase', '≈ 2,5 min', `<p>Continúa con la tarea.</p>`);
+  await taskPhase({label:'Prueba 2 · restablecido', fase:'restablecido', dur:PHASE_SEC, tone:true, fb:true});
+  await expectancyVAS('post_restablecido');
+
+  finish();
+}
+
+// ---- Resumen y descarga --------------------------------------------------
+function summarize(){
+  const ext=DATA.trials.filter(r=>r.fase==='extincion');
+  const meanBy=t=>{ const a=ext.filter(r=>r.ec_tipo===t); return a.length? (a.reduce((s,r)=>s+r.n_correctas,0)/a.length).toFixed(1):'—'; };
+  const val=DATA.vas.filter(v=>v.etiqueta==='valencia_FB1').map(v=>v.valor);
+  const both=DATA.trials.filter(r=>r.fb_presentado && r.tono_recibido).length;
+  return { nTrials:DATA.trials.length, extR1:meanBy('EC1'), extR2:meanBy('EC2'),
+    valencia: val.length? val[val.length-1].toFixed(1):'—', fbYtono:both };
+}
+function toCSV(rows){ if(!rows.length) return '';
+  const cols=[], seen=new Set();
+  rows.forEach(r=>Object.keys(r).forEach(k=>{ if(!seen.has(k)){ seen.add(k); cols.push(k); } }));
+  const esc=v=>{ const s=String(v==null?'':v); return /[",\n;]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; };
+  return cols.join(',')+'\n'+rows.map(r=>cols.map(c=>esc(r[c])).join(',')).join('\n'); }
+function download(name, text, type){ const blob=new Blob([text],{type}); const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=name; document.body.appendChild(a); a.click();
+  setTimeout(()=>{ URL.revokeObjectURL(url); a.remove(); }, 200); }
+
+function finish(){
+  clearBg(); hideHUD();
+  const s=summarize();
+  DATA.meta.fin=new Date().toISOString();
+  window.__DATA__=DATA; window.__DONE__=true; window.__CHECK__=s;
+  showOverlay(`
+    <h1>Demo completada</h1>
+    <h2>Grupo ${DATA.group}</h2>
+    <p>Ensayos registrados: <b>${s.nTrials}</b>. Valencia final del FB1 (0–100): <b>${s.valencia}</b>.</p>
+    <p class="small">En extinción, presiones medias por ensayo — EC1 (R1): <b>${s.extR1}</b> · EC2 (R2): <b>${s.extR2}</b>.
+    Ensayos con FB y tono a la vez (debe ser 0): <b>${s.fbYtono}</b>.</p>
+    <div class="btnrow">
+      <button id="dlc">Descargar ensayos (CSV)</button>
+      <button id="dlj" class="sec">Descargar todo (JSON)</button>
+      <button id="rst" class="sec">Reiniciar</button>
+    </div>
+    <p class="small" style="margin-top:14px">Recordatorio: demo con volumen fijo, contrabalanceo CB1 y sin
+    criterio de adquisición; no sustituye la aplicación real.</p>`);
+  document.getElementById('dlc').onclick=()=>download('demo_ensayos.csv', toCSV(DATA.trials), 'text/csv');
+  document.getElementById('dlj').onclick=()=>download('demo_datos.json', JSON.stringify(DATA,null,2), 'application/json');
+  document.getElementById('rst').onclick=()=>location.reload();
+}
+
+run();
+</script>
+</body>
+</html>
