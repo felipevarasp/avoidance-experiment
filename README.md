@@ -1,4 +1,4 @@
-# Demo — Experimento 1 (evitación habitual)
+# Demo — Experimento 1
 
 Demostración navegable de la tarea del **Experimento 1** de la tesis doctoral
 *"Determinantes de la respuesta de evitación habitual en un procedimiento de
